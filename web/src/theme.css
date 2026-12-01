@@ -1,0 +1,45 @@
+:root { color-scheme: light; }
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --canvas: #000;
+  --surface: #111;
+  --ink: #fff;
+  --body: #e0e2e6;
+  --muted: #b5b5b5;
+  --line: #383838;
+  --control-line: #737373;
+  --field: #080808;
+  --soft: #111;
+  --neutral-bg: #262626;
+  --selection: #262626;
+  --primary: #ededed;
+  --primary-active: #d6d6d6;
+  --primary-ink: #111;
+  --blue: #a8d8c4;
+  --focus: #458fff;
+  --green: #a8d8c4;
+  --amber: #fcab79;
+  --red: #fcab79;
+  --green-bg: #262626;
+  --amber-bg: #262626;
+  --red-bg: #262626;
+  --focus-bg: #262626;
+  --header: #000;
+  --chart-grid: #383838;
+  --select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='m4 6 4 4 4-4' stroke='%23e0e2e6' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+:root[data-theme='dark'] .brand-logo,
+:root[data-theme='dark'] .boot-logo { filter: brightness(1.85); }
+@media(prefers-contrast:more) {
+  :root[data-theme='dark'] { --line: #e0e2e6; --control-line: #e0e2e6; --muted: #fff; }
+}
+@media print {
+  :root[data-theme] {
+    color-scheme: light;
+    --canvas: #fff; --surface: #fff; --ink: #181d26; --body: #333840; --muted: #41454d;
+    --line: #9297a0; --field: #fff; --control-line: #9297a0; --soft: #f8fafc;
+    --selection: #f5e9d4; --neutral-bg: #e0e2e6; --blue: #1b61c9;
+    --green: #006400; --amber: #aa2d00; --red: #aa2d00; --chart-grid: #ddd;
+  }
+  .theme-toggle { display: none; }
+}

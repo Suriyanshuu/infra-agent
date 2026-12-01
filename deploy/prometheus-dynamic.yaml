@@ -1,0 +1,11 @@
+# Configure once. Registrations then update scrape targets without per-node edits.
+scrape_configs:
+  - job_name: infra-agent
+    scrape_interval: 30s
+    scrape_timeout: 10s
+    http_sd_configs:
+      - url: https://REPLACE_BACKEND_DOMAIN/prometheus/targets
+        refresh_interval: 15s
+        authorization:
+          type: Bearer
+          credentials_file: /etc/prometheus/secrets/infra-discovery-token

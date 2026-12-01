@@ -1,0 +1,101 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Read-only Infra Agent account connection. No collectors or infrastructure changes.",
+  "Parameters": {
+    "TrustedRoleArn": {
+      "Type": "String",
+      "Description": "IAM role ARN of the central Infra Agent server (not an assumed-role session ARN)",
+      "AllowedPattern": "arn:(aws|aws-us-gov|aws-cn):iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+"
+    },
+    "ExternalId": {
+      "Type": "String",
+      "Description": "Copy the external ID from the Infra Agent connection form",
+      "MinLength": 16,
+      "MaxLength": 1224,
+      "AllowedPattern": "[A-Za-z0-9+=,.@:/-]+"
+    }
+  },
+  "Resources": {
+    "AnalysisRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "Description": "Read-only infrastructure inventory and metrics for Infra Agent",
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "AWS": {
+                  "Ref": "TrustedRoleArn"
+                }
+              },
+              "Action": "sts:AssumeRole",
+              "Condition": {
+                "StringEquals": {
+                  "sts:ExternalId": {
+                    "Ref": "ExternalId"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "Policies": [
+          {
+            "PolicyName": "InfrastructureReadOnly",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "sts:GetCallerIdentity",
+                    "ec2:DescribeInstances",
+                    "ec2:DescribeVolumes",
+                    "ec2:DescribeInstanceTypes",
+                    "ec2:DescribeInstanceCreditSpecifications",
+                    "ec2:DescribeInstanceTypeOfferings",
+                    "eks:ListClusters",
+                    "eks:DescribeCluster",
+                    "ecs:ListClusters",
+                    "ecs:ListServices",
+                    "ecs:DescribeServices",
+                    "ecs:DescribeTaskDefinition",
+                    "ecs:ListTasks",
+                    "ecs:DescribeTasks",
+                    "rds:DescribeDBInstances",
+                    "elasticfilesystem:DescribeFileSystems",
+                    "cloudwatch:GetMetricData",
+                    "s3:ListAllMyBuckets"
+                  ],
+                  "Resource": "*"
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "s3:GetBucketLocation"
+                  ],
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:s3:::*"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  "Outputs": {
+    "RoleArn": {
+      "Description": "Paste this ARN into Infra Agent",
+      "Value": {
+        "Fn::GetAtt": [
+          "AnalysisRole",
+          "Arn"
+        ]
+      }
+    }
+  }
+}

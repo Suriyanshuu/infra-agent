@@ -1,0 +1,7 @@
+apiVersion: v2
+name: infra-collector
+description: Bounded resource collection on Linux EKS EC2 nodes
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+

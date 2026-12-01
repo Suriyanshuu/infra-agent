@@ -1,0 +1,15 @@
+target
+web/node_modules
+.venv-forecast
+web/dist
+data
+.env
+*.pem
+.git
+.impeccable
+config/local.json
+*.sqlite*
+
+**/environment.env
+**/discovery-token
+**/__pycache__

@@ -1,0 +1,87 @@
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ .Release.Name }}
+spec:
+  selector:
+    matchLabels:
+      app: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        app: {{ .Release.Name }}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9108"
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector:
+        kubernetes.io/os: linux
+        eks.amazonaws.com/compute-type: ec2
+      containers:
+        - name: collector
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          ports:
+            - name: metrics
+              containerPort: 9108
+          env:
+            - name: INFRA_PROC_ROOT
+              value: /host/proc
+            - name: INFRA_CGROUP_ROOT
+              value: /host/cgroup
+            - name: INFRA_FILESYSTEM_ROOT
+              value: /host/root
+            - name: INFRA_INTERVAL_SECONDS
+              value: {{ .Values.intervalSeconds | quote }}
+            - name: INFRA_MAX_PROCESSES
+              value: {{ .Values.maxProcesses | quote }}
+            - name: INFRA_MAX_CGROUPS
+              value: {{ .Values.maxCgroups | quote }}
+            - name: INFRA_MOUNTS
+              value: {{ .Values.mounts | quote }}
+            # Instance identity is obtained with IMDSv2; allow this pod to reach it.
+            - name: INFRA_ACCOUNT
+              value: {{ .Values.account | quote }}
+            - name: INFRA_REGION
+              value: {{ .Values.region | quote }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+          livenessProbe:
+            tcpSocket:
+              port: metrics
+            initialDelaySeconds: 30
+          volumeMounts:
+            - name: proc
+              mountPath: /host/proc
+              readOnly: true
+            - name: cgroup
+              mountPath: /host/cgroup
+              readOnly: true
+            - name: root
+              mountPath: /host/root
+              readOnly: true
+      volumes:
+        - name: proc
+          hostPath:
+            path: /proc
+            type: Directory
+        - name: cgroup
+          hostPath:
+            path: /sys/fs/cgroup
+            type: Directory
+        - name: root
+          hostPath:
+            path: /
+            type: Directory
+

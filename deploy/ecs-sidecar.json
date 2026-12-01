@@ -1,0 +1,13 @@
+{
+  "name": "infra-collector",
+  "image": "REPLACE_WITH_YOUR_REGISTRY/infra-collector:0.1.0",
+  "essential": false,
+  "cpu": 32,
+  "memory": 64,
+  "readonlyRootFilesystem": true,
+  "portMappings": [{"containerPort": 9108, "protocol": "tcp"}],
+  "environment": [{"name": "INFRA_MODE", "value": "task"}, {"name": "INFRA_INTERVAL_SECONDS", "value": "30"}],
+  "linuxParameters": {"capabilities": {"drop": ["ALL"]}},
+  "logConfiguration": {"logDriver": "awslogs", "options": {"awslogs-group": "/infra-agent/collectors", "awslogs-region": "REPLACE_REGION", "awslogs-stream-prefix": "collector"}}
+}
+

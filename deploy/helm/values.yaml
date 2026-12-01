@@ -1,0 +1,19 @@
+image:
+  repository: REPLACE_WITH_YOUR_REGISTRY/infra-collector
+  tag: "0.1.0"
+intervalSeconds: 30
+maxProcesses: 4096
+maxCgroups: 2048
+mounts: "/"
+resources:
+  requests:
+    cpu: 10m
+    memory: 32Mi
+  limits:
+    cpu: 50m
+    memory: 64Mi
+prometheusNamespace: monitoring
+
+
+account: REPLACE_ACCOUNT_ID
+region: us-east-1

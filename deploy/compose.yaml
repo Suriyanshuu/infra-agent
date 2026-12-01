@@ -1,0 +1,53 @@
+services:
+  app:
+    build:
+      context: ..
+      target: server
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    volumes:
+      - ${INFRA_STATE_DIR:-/srv/infra-agent/data}:/app/data
+      - ${INFRA_CONFIG_FILE:-/srv/infra-agent/config.json}:/app/config.json:ro
+    environment:
+      RUST_LOG: infra_server=info,tower_http=info
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+      AWS_EC2_METADATA_V1_DISABLED: "true"
+    mem_limit: ${INFRA_SERVER_MEMORY:-1g}
+    cpus: ${INFRA_SERVER_CPUS:-1.0}
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    expose:
+      - "8080"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+  https:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_healthy
+    environment:
+      DOMAIN: ${DOMAIN:?Set DOMAIN to the DNS name of the console}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+volumes:
+  caddy_data:
+  caddy_config:
+

@@ -1,0 +1,10 @@
+# Use with compose.yaml: docker compose -f deploy/compose.yaml -f deploy/compose-discovery.yaml up -d
+services:
+  app:
+    environment:
+      INFRA_DISCOVERY_TOKEN_FILE: /run/secrets/infra_discovery_token
+    secrets:
+      - infra_discovery_token
+secrets:
+  infra_discovery_token:
+    file: ${INFRA_DISCOVERY_TOKEN_FILE:?Set the path to a discovery token file shared with Prometheus}

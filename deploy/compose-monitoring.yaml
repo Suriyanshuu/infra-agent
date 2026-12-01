@@ -1,0 +1,33 @@
+# Optional bundled Prometheus. Use with compose.yaml and compose-discovery.yaml.
+services:
+  prometheus:
+    image: ${INFRA_PROMETHEUS_IMAGE:?Set a pinned Prometheus image tag or digest}
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=${INFRA_METRICS_RETENTION:-40d}
+      - --storage.tsdb.retention.size=${INFRA_METRICS_SIZE:-20GB}
+    volumes:
+      - ${INFRA_PROMETHEUS_CONFIG_FILE:-./prometheus-bundled.yaml}:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    environment:
+      AWS_REGION: ${AWS_REGION:-us-east-1}
+      AWS_EC2_METADATA_V1_DISABLED: "true"
+    secrets:
+      - infra_discovery_token
+    expose:
+      - "9090"
+    mem_limit: ${INFRA_PROMETHEUS_MEMORY:-1g}
+    cpus: ${INFRA_PROMETHEUS_CPUS:-1.0}
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+volumes:
+  prometheus_data:

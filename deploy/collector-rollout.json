@@ -1,0 +1,496 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Infra Agent optional EC2 collector rollout. Tag-scoped SSM association, checksum-verified binaries and private metrics ingress. Never grants the analysis app fleet write access.",
+  "Parameters": {
+    "CollectorSourceSecurityGroupId": {
+      "Type": "String",
+      "Description": "Same-region/VPC: CollectorSourceSecurityGroupId output of the environment stack. Choose this OR CollectorSourceCidr.",
+      "Default": "",
+      "AllowedPattern": "(sg-[a-f0-9]+)?"
+    },
+    "CollectorSourceCidr": {
+      "Type": "String",
+      "Description": "Other regions/VPCs: the effective Prometheus private IPv4 source /32. Private routing must already exist. Choose this OR the source security group.",
+      "Default": "",
+      "AllowedPattern": "((?:10\\.[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}|172\\.(?:1[6-9]|2[0-9]|3[01])\\.[0-9]{1,3}\\.[0-9]{1,3}|192\\.168\\.[0-9]{1,3}\\.[0-9]{1,3})/32)?"
+    },
+    "NodeSecurityGroupId": {
+      "Type": "AWS::EC2::SecurityGroup::Id",
+      "Description": "Existing security group attached to the opted-in EC2 nodes. One narrow ingress rule is added."
+    },
+    "CollectorTagKey": {
+      "Type": "String",
+      "Description": "EC2 opt-in tag key; must match the environment stack.",
+      "Default": "InfraAgent",
+      "AllowedPattern": "(?!aws:)[A-Za-z0-9_./:=+-]+",
+      "MaxLength": 128
+    },
+    "CollectorTagValue": {
+      "Type": "String",
+      "Description": "EC2 opt-in tag value; only matching SSM-managed Linux nodes receive the collector.",
+      "Default": "enabled",
+      "AllowedPattern": "[A-Za-z0-9_./:=+-]+",
+      "MaxLength": 256
+    },
+    "ArtifactBucket": {
+      "Type": "String",
+      "Description": "Private, customer-owned release bucket. Node roles need GetObject for the release prefix.",
+      "AllowedPattern": "[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]"
+    },
+    "ArtifactPrefix": {
+      "Type": "String",
+      "Description": "Immutable release prefix containing linux-amd64/infra-collector and linux-arm64/infra-collector. Do not use .. path segments.",
+      "AllowedPattern": "[A-Za-z0-9/._-]+",
+      "MaxLength": 256
+    },
+    "NodeRoleNames": {
+      "Type": "String",
+      "Description": "Optional comma-separated existing node IAM role names. When installation is enabled, attach release-only S3 read access to these roles. SSM access remains a prerequisite.",
+      "Default": "",
+      "AllowedPattern": "([A-Za-z0-9+=.@_-]{1,64}(?:,[A-Za-z0-9+=.@_-]{1,64})*)?",
+      "MaxLength": 1300
+    },
+    "ArtifactKmsKeyArn": {
+      "Type": "String",
+      "Description": "Optional customer KMS key ARN when the release objects use SSE-KMS.",
+      "Default": "",
+      "AllowedPattern": "(arn:aws:kms:[a-z0-9-]+:[0-9]{12}:key/[a-f0-9-]+)?"
+    },
+    "Amd64Sha256": {
+      "Type": "String",
+      "Description": "SHA-256 of the approved amd64 Linux binary; required.",
+      "AllowedPattern": "[a-f0-9]{64}"
+    },
+    "Arm64Sha256": {
+      "Type": "String",
+      "Description": "SHA-256 of the approved arm64 Linux binary; empty if no arm64 nodes are targeted.",
+      "Default": "",
+      "AllowedPattern": "([a-f0-9]{64})?"
+    },
+    "CollectorMounts": {
+      "Type": "String",
+      "Description": "Comma-separated filesystems to measure.",
+      "Default": "/",
+      "AllowedPattern": "[A-Za-z0-9_./,-]+",
+      "MaxLength": 1024
+    },
+    "EnableInstallation": {
+      "Type": "String",
+      "Description": "Review first; set true only after preparing SSM-managed nodes and private release access.",
+      "Default": "false",
+      "AllowedValues": [
+        "false",
+        "true"
+      ]
+    },
+    "MaxConcurrency": {
+      "Type": "String",
+      "Description": "Maximum simultaneous installations. Start with a canary tag.",
+      "Default": "1",
+      "AllowedPattern": "([1-9][0-9]*|[1-9][0-9]?%|100%)"
+    }
+  },
+  "Conditions": {
+    "Install": {
+      "Fn::Equals": [
+        {
+          "Ref": "EnableInstallation"
+        },
+        "true"
+      ]
+    },
+    "SourceGroup": {
+      "Fn::Not": [
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "CollectorSourceSecurityGroupId"
+            },
+            ""
+          ]
+        }
+      ]
+    },
+    "SourceCidr": {
+      "Fn::Not": [
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "CollectorSourceCidr"
+            },
+            ""
+          ]
+        }
+      ]
+    },
+    "InstallGroup": {
+      "Fn::And": [
+        {
+          "Condition": "Install"
+        },
+        {
+          "Condition": "SourceGroup"
+        }
+      ]
+    },
+    "InstallCidr": {
+      "Fn::And": [
+        {
+          "Condition": "Install"
+        },
+        {
+          "Condition": "SourceCidr"
+        }
+      ]
+    },
+    "AttachNodePolicy": {
+      "Fn::And": [
+        {
+          "Condition": "Install"
+        },
+        {
+          "Fn::Not": [
+            {
+              "Fn::Equals": [
+                {
+                  "Ref": "NodeRoleNames"
+                },
+                ""
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "ArtifactKms": {
+      "Fn::Not": [
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "ArtifactKmsKeyArn"
+            },
+            ""
+          ]
+        }
+      ]
+    }
+  },
+  "Rules": {
+    "OneCollectorSource": {
+      "RuleCondition": {
+        "Fn::Equals": [
+          {
+            "Ref": "EnableInstallation"
+          },
+          "true"
+        ]
+      },
+      "Assertions": [
+        {
+          "Assert": {
+            "Fn::Or": [
+              {
+                "Fn::And": [
+                  {
+                    "Fn::Equals": [
+                      {
+                        "Ref": "CollectorSourceSecurityGroupId"
+                      },
+                      ""
+                    ]
+                  },
+                  {
+                    "Fn::Not": [
+                      {
+                        "Fn::Equals": [
+                          {
+                            "Ref": "CollectorSourceCidr"
+                          },
+                          ""
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "Fn::And": [
+                  {
+                    "Fn::Not": [
+                      {
+                        "Fn::Equals": [
+                          {
+                            "Ref": "CollectorSourceSecurityGroupId"
+                          },
+                          ""
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "Fn::Equals": [
+                      {
+                        "Ref": "CollectorSourceCidr"
+                      },
+                      ""
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          "AssertDescription": "Select exactly one private collector source: security group or private /32 CIDR."
+        }
+      ]
+    }
+  },
+  "Resources": {
+    "ArtifactReadPolicy": {
+      "Type": "AWS::IAM::ManagedPolicy",
+      "Properties": {
+        "Description": "Read only the approved collector release binaries; no monitoring or fleet management rights.",
+        "Roles": {
+          "Fn::If": [
+            "AttachNodePolicy",
+            {
+              "Fn::Split": [
+                ",",
+                {
+                  "Ref": "NodeRoleNames"
+                }
+              ]
+            },
+            {
+              "Ref": "AWS::NoValue"
+            }
+          ]
+        },
+        "PolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Action": "s3:GetObject",
+              "Resource": [
+                {
+                  "Fn::Sub": "arn:${AWS::Partition}:s3:::${ArtifactBucket}/${ArtifactPrefix}/linux-amd64/infra-collector"
+                },
+                {
+                  "Fn::Sub": "arn:${AWS::Partition}:s3:::${ArtifactBucket}/${ArtifactPrefix}/linux-arm64/infra-collector"
+                }
+              ]
+            },
+            {
+              "Fn::If": [
+                "ArtifactKms",
+                {
+                  "Effect": "Allow",
+                  "Action": "kms:Decrypt",
+                  "Resource": {
+                    "Ref": "ArtifactKmsKeyArn"
+                  },
+                  "Condition": {
+                    "StringEquals": {
+                      "kms:ViaService": {
+                        "Fn::Join": [
+                          "",
+                          [
+                            "s3.",
+                            {
+                              "Fn::Select": [
+                                3,
+                                {
+                                  "Fn::Split": [
+                                    ":",
+                                    {
+                                      "Ref": "ArtifactKmsKeyArn"
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            ".",
+                            {
+                              "Ref": "AWS::URLSuffix"
+                            }
+                          ]
+                        ]
+                      }
+                    }
+                  }
+                },
+                {
+                  "Ref": "AWS::NoValue"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    "CollectorIngress": {
+      "Type": "AWS::EC2::SecurityGroupIngress",
+      "Properties": {
+        "GroupId": {
+          "Ref": "NodeSecurityGroupId"
+        },
+        "SourceSecurityGroupId": {
+          "Ref": "CollectorSourceSecurityGroupId"
+        },
+        "IpProtocol": "tcp",
+        "FromPort": 9108,
+        "ToPort": 9108
+      },
+      "Condition": "InstallGroup"
+    },
+    "CollectorCidrIngress": {
+      "Type": "AWS::EC2::SecurityGroupIngress",
+      "Properties": {
+        "GroupId": {
+          "Ref": "NodeSecurityGroupId"
+        },
+        "CidrIp": {
+          "Ref": "CollectorSourceCidr"
+        },
+        "IpProtocol": "tcp",
+        "FromPort": 9108,
+        "ToPort": 9108
+      },
+      "Condition": "InstallCidr"
+    },
+    "InstallDocument": {
+      "Type": "AWS::SSM::Document",
+      "Properties": {
+        "DocumentType": "Command",
+        "DocumentFormat": "JSON",
+        "UpdateMethod": "NewVersion",
+        "Content": {
+          "schemaVersion": "2.2",
+          "description": "Install the approved lightweight Linux collector on opted-in EC2 nodes.",
+          "parameters": {
+            "ArtifactBucket": {
+              "type": "String",
+              "interpolationType": "ENV_VAR",
+              "allowedPattern": "[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]"
+            },
+            "ArtifactPrefix": {
+              "type": "String",
+              "interpolationType": "ENV_VAR",
+              "allowedPattern": "[A-Za-z0-9/._-]+"
+            },
+            "Amd64Sha256": {
+              "type": "String",
+              "interpolationType": "ENV_VAR",
+              "allowedPattern": "[a-f0-9]{64}"
+            },
+            "Arm64Sha256": {
+              "type": "String",
+              "interpolationType": "ENV_VAR",
+              "allowedPattern": "([a-f0-9]{64})?"
+            },
+            "CollectorMounts": {
+              "type": "String",
+              "interpolationType": "ENV_VAR",
+              "allowedPattern": "[A-Za-z0-9_./,-]+"
+            }
+          },
+          "mainSteps": [
+            {
+              "action": "aws:runShellScript",
+              "name": "InstallCollector",
+              "precondition": {
+                "StringEquals": [
+                  "platformType",
+                  "Linux"
+                ]
+              },
+              "inputs": {
+                "timeoutSeconds": "600",
+                "runCommand": [
+                  "bash <<'INFRA_INSTALL'\n#!/usr/bin/env bash\n# Included in a schema 2.2 SSM Command document. All parameters use ENV_VAR interpolation.\nset -euo pipefail\numask 077\n[[ $(id -u) == 0 ]] || { echo 'Collector installation requires the SSM root execution context.' >&2; exit 2; }\nfor tool in aws sha256sum systemctl install; do\n  command -v \"$tool\" >/dev/null || { echo \"Install prerequisite: $tool\" >&2; exit 2; }\ndone\n[[ \"$SSM_ArtifactBucket\" =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ ]]\n[[ \"$SSM_ArtifactPrefix\" =~ ^[A-Za-z0-9/._-]+$ && \"$SSM_ArtifactPrefix\" != *..* ]]\n[[ \"$SSM_CollectorMounts\" =~ ^[A-Za-z0-9_./,-]+$ ]]\ncase \"$(uname -m)\" in\n  x86_64) architecture=amd64; expected=$SSM_Amd64Sha256;;\n  aarch64|arm64) architecture=arm64; expected=$SSM_Arm64Sha256;;\n  *) echo 'Supported collector architectures: amd64, arm64.' >&2; exit 2;;\nesac\n[[ \"$expected\" =~ ^[a-f0-9]{64}$ ]] || { echo 'Supply the release SHA-256 for this node architecture.' >&2; exit 2; }\nwork=$(mktemp -d)\ntrap 'rm -rf -- \"$work\"' EXIT\n# Allow newly attached release-read policies time to propagate.\nfor attempt in {1..6}; do\n  aws s3 cp \"s3://$SSM_ArtifactBucket/$SSM_ArtifactPrefix/linux-$architecture/infra-collector\" \"$work/infra-collector\" --only-show-errors && break\n  sleep 5\ndone\nprintf '%s  %s\\n' \"$expected\" \"$work/infra-collector\" | sha256sum --check --status\n[[ -s \"$work/infra-collector\" ]]\n# These two reviewed files are embedded in the document, not downloaded executables.\ncat > \"$work/install.sh\" <<'INSTALLER'\n#!/usr/bin/env bash\nset -euo pipefail\nbinary=''; service_file=\"$(cd -- \"$(dirname -- \"$0\")\" && pwd)/collector.service\"\nresource_id=''; account=''; region=''; bind='127.0.0.1:9108'; interval=30; mounts='/'; memory=64M; cpu='5%'\nusage() {\n  echo 'Usage: sudo install-collector.sh --binary /path/to/linux/infra-collector [--service UNIT_FILE] [--resource-id ID --account ACCOUNT --region REGION] [--bind IP:PORT] [--interval SECONDS] [--mounts /,/data] [--memory-max 64M] [--cpu-quota 5%]'\n}\nwhile (($#)); do\n  case \"$1\" in\n    --help) usage; exit 0;;\n    --binary|--service|--resource-id|--account|--region|--bind|--interval|--mounts|--memory-max|--cpu-quota)\n      (($#>=2)) || { usage; exit 2; }\n      case \"$1\" in\n        --binary) binary=$2;; --service) service_file=$2;; --resource-id) resource_id=$2;;\n        --account) account=$2;; --region) region=$2;; --bind) bind=$2;; --interval) interval=$2;;\n        --mounts) mounts=$2;; --memory-max) memory=$2;; --cpu-quota) cpu=$2;;\n      esac\n      shift 2;;\n    *) usage; exit 2;;\n  esac\ndone\n[[ -f \"$binary\" && -f \"$service_file\" ]] || { echo 'Provide a Linux binary and the collector service file.' >&2; exit 2; }\n[[ -z \"$account\" || \"$account\" =~ ^[0-9]{12}$ ]] || { echo 'Account must have 12 digits.' >&2; exit 2; }\n[[ \"$region\" =~ ^[a-z0-9-]*$ && \"$resource_id\" =~ ^[a-zA-Z0-9_:/.-]*$ && \"$bind\" =~ ^([0-9]{1,3}[.]){3}[0-9]{1,3}:[0-9]{1,5}$ && \"$mounts\" =~ ^[a-zA-Z0-9_./,-]+$ ]] || { echo 'Invalid identity, address or mount values.' >&2; exit 2; }\n[[ \"$interval\" =~ ^[0-9]+$ ]] && ((interval>=5 && interval<=3600)) || { echo 'Interval must be 5\u20133600 seconds.' >&2; exit 2; }\n[[ \"$memory\" =~ ^[1-9][0-9]*[MG]$ && \"$cpu\" =~ ^[0-9]+([.][0-9]+)?%$ ]] || { echo 'Invalid memory or CPU cap.' >&2; exit 2; }\n((EUID==0)) || { echo 'Run this installer with sudo on the intended node.' >&2; exit 2; }\ninstall -m 0755 \"$binary\" /usr/local/bin/infra-collector\ninstall -d -m 0755 /etc/infra-agent\n{\n  [[ -z \"$resource_id\" ]] || printf 'INFRA_RESOURCE_ID=%s\\n' \"$resource_id\"\n  [[ -z \"$account\" ]] || printf 'INFRA_ACCOUNT=%s\\n' \"$account\"\n  [[ -z \"$region\" ]] || printf 'INFRA_REGION=%s\\n' \"$region\"\n  printf 'INFRA_BIND=%s\\nINFRA_INTERVAL_SECONDS=%s\\nINFRA_MOUNTS=%s\\n' \"$bind\" \"$interval\" \"$mounts\"\n} > /etc/infra-agent/collector.env\nchmod 0644 /etc/infra-agent/collector.env\nsed -e \"s/^MemoryMax=.*/MemoryMax=$memory/\" -e \"s/^CPUQuota=.*/CPUQuota=$cpu/\" \"$service_file\" > /etc/systemd/system/infra-collector.service\nsystemctl daemon-reload\nsystemctl enable infra-collector\nsystemctl restart infra-collector\nsystemctl is-active infra-collector\n\nINSTALLER\ncat > \"$work/collector.service\" <<'SERVICE'\n[Unit]\nDescription=Infrastructure evidence collector\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nExecStart=/usr/local/bin/infra-collector\nEnvironmentFile=/etc/infra-agent/collector.env\nDynamicUser=yes\nRestart=on-failure\nRestartSec=5\nNoNewPrivileges=yes\nProtectSystem=strict\nProtectHome=yes\nPrivateTmp=yes\nProtectKernelTunables=yes\nProtectKernelModules=yes\nProtectControlGroups=yes\nRestrictSUIDSGID=yes\nRestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX\nMemoryMax=64M\nCPUQuota=5%\nTasksMax=32\n\n[Install]\nWantedBy=multi-user.target\n\n\nSERVICE\nmounts=\"${SSM_CollectorMounts}\"\nstate=\"${expected}:${mounts}\"\nif [[ -f /etc/infra-agent/release-state && -f /usr/local/bin/infra-collector && \\\n      \"$(cat /etc/infra-agent/release-state)\" == \"$state\" && \\\n      \"$(sha256sum /usr/local/bin/infra-collector | cut -d ' ' -f 1)\" == \"$expected\" ]] && \\\n      systemctl is-active --quiet infra-collector; then\n  echo 'Collector release is already active.'\n  exit 0\nfi\nbash \"$work/install.sh\" --binary \"$work/infra-collector\" --service \"$work/collector.service\" \\\n  --bind 0.0.0.0:9108 --mounts \"$mounts\"\n# Collector reads EC2 identity through IMDSv2; there are no per-node IDs to enter.\nprintf '%s\\n' \"$state\" > /etc/infra-agent/release-state\nchmod 0600 /etc/infra-agent/release-state\n\nINFRA_INSTALL"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    "CollectorAssociation": {
+      "Type": "AWS::SSM::Association",
+      "Properties": {
+        "Name": {
+          "Ref": "InstallDocument"
+        },
+        "DocumentVersion": "$LATEST",
+        "Targets": [
+          {
+            "Key": {
+              "Fn::Sub": "tag:${CollectorTagKey}"
+            },
+            "Values": [
+              {
+                "Ref": "CollectorTagValue"
+              }
+            ]
+          }
+        ],
+        "Parameters": {
+          "ArtifactBucket": [
+            {
+              "Ref": "ArtifactBucket"
+            }
+          ],
+          "ArtifactPrefix": [
+            {
+              "Ref": "ArtifactPrefix"
+            }
+          ],
+          "Amd64Sha256": [
+            {
+              "Ref": "Amd64Sha256"
+            }
+          ],
+          "Arm64Sha256": [
+            {
+              "Ref": "Arm64Sha256"
+            }
+          ],
+          "CollectorMounts": [
+            {
+              "Ref": "CollectorMounts"
+            }
+          ]
+        },
+        "ScheduleExpression": "rate(1 day)",
+        "MaxConcurrency": {
+          "Ref": "MaxConcurrency"
+        },
+        "MaxErrors": "0",
+        "ComplianceSeverity": "MEDIUM"
+      },
+      "Condition": "Install",
+      "DependsOn": "ArtifactReadPolicy"
+    }
+  },
+  "Outputs": {
+    "InstallDocumentName": {
+      "Value": {
+        "Ref": "InstallDocument"
+      }
+    },
+    "NodeArtifactReadPolicyArn": {
+      "Value": {
+        "Ref": "ArtifactReadPolicy"
+      }
+    },
+    "InstallationStatus": {
+      "Value": {
+        "Fn::If": [
+          "Install",
+          "Enabled for the specified opt-in tag; inspect SSM association execution status.",
+          "Not enabled. Review the document and prerequisites before updating EnableInstallation."
+        ]
+      }
+    }
+  }
+}

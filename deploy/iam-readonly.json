@@ -1,0 +1,8 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {"Effect": "Allow", "Action": ["sts:GetCallerIdentity", "ec2:DescribeInstances", "ec2:DescribeVolumes", "ec2:DescribeInstanceTypes", "ec2:DescribeInstanceCreditSpecifications", "ec2:DescribeInstanceTypeOfferings", "eks:ListClusters", "eks:DescribeCluster", "ecs:ListClusters", "ecs:ListServices", "ecs:DescribeServices", "ecs:DescribeTaskDefinition", "ecs:ListTasks", "ecs:DescribeTasks", "rds:DescribeDBInstances", "elasticfilesystem:DescribeFileSystems", "cloudwatch:GetMetricData", "s3:ListAllMyBuckets"], "Resource": "*"},
+    {"Effect": "Allow", "Action": ["s3:GetBucketLocation"], "Resource": "arn:aws:s3:::REPLACE_MONITORED_BUCKET"}
+  ]
+}
+

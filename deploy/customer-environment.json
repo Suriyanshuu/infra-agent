@@ -1,0 +1,1000 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Infra Agent: isolated customer installation, private monitoring, read-only discovery and Cognito login. Collector rollout is a separate, opt-in stack.",
+  "Parameters": {
+    "VpcId": {
+      "Type": "AWS::EC2::VPC::Id",
+      "Description": "Existing customer VPC."
+    },
+    "ApplicationSubnetId": {
+      "Type": "AWS::EC2::Subnet::Id",
+      "Description": "Private subnet with outbound HTTPS for packages, images and AWS APIs."
+    },
+    "DataAvailabilityZone": {
+      "Type": "AWS::EC2::AvailabilityZone::Name",
+      "Description": "The availability zone of ApplicationSubnetId."
+    },
+    "LoadBalancerSubnetIds": {
+      "Type": "List<AWS::EC2::Subnet::Id>",
+      "Description": "At least two subnets in different availability zones in this VPC."
+    },
+    "ConsoleDomain": {
+      "Type": "String",
+      "Description": "DNS name for the HTTPS console.",
+      "AllowedPattern": "[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?(?:\\.[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)+",
+      "MaxLength": 253
+    },
+    "CertificateArn": {
+      "Type": "String",
+      "Description": "Existing ACM certificate in this region covering ConsoleDomain.",
+      "AllowedPattern": "arn:aws:acm:[a-z0-9-]+:[0-9]{12}:certificate/[a-f0-9-]+"
+    },
+    "HostedZoneId": {
+      "Type": "String",
+      "Description": "Optional Route 53 hosted zone ID for the console DNS record. Leave empty to manage DNS yourself.",
+      "Default": "",
+      "AllowedPattern": "([A-Z0-9]+)?"
+    },
+    "ConsoleExposure": {
+      "Type": "String",
+      "Description": "Internal is recommended. Internet-facing requires public ALB subnets.",
+      "Default": "internal",
+      "AllowedValues": [
+        "internal",
+        "internet-facing"
+      ]
+    },
+    "ClientCidr": {
+      "Type": "String",
+      "Description": "IPv4 CIDR allowed to reach HTTPS, e.g. your VPN CIDR. No unrestricted default.",
+      "AllowedPattern": "(?:[0-9]{1,3}\\.){3}[0-9]{1,3}/(?:[0-9]|[12][0-9]|3[0-2])"
+    },
+    "AdminEmail": {
+      "Type": "String",
+      "Description": "Initial administrator. Cognito sends a temporary password; MFA enrollment is required.",
+      "AllowedPattern": "[A-Za-z0-9.!#$%&*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}",
+      "MaxLength": 254
+    },
+    "LoginDomainPrefix": {
+      "Type": "String",
+      "Description": "Unique Cognito login domain prefix, e.g. your-company-infra.",
+      "AllowedPattern": "[a-z0-9][a-z0-9-]{0,61}[a-z0-9]",
+      "MaxLength": 63
+    },
+    "AppImage": {
+      "Type": "String",
+      "Description": "Approved linux/amd64 application image pinned to a SHA-256 digest. Publish the server image before deployment.",
+      "AllowedPattern": "[a-zA-Z0-9][a-zA-Z0-9./:_-]+@sha256:[a-f0-9]{64}",
+      "MaxLength": 512
+    },
+    "AppRepositoryArn": {
+      "Type": "String",
+      "Description": "Private ECR repository ARN for AppImage; empty for a public registry.",
+      "Default": "",
+      "AllowedPattern": "(arn:aws:ecr:[a-z0-9-]+:[0-9]{12}:repository/[a-z0-9_./-]+)?"
+    },
+    "PrometheusImage": {
+      "Type": "String",
+      "Description": "Approved linux/amd64 Prometheus image pinned to a SHA-256 digest.",
+      "AllowedPattern": "[a-zA-Z0-9][a-zA-Z0-9./:_-]+@sha256:[a-f0-9]{64}",
+      "MaxLength": 512
+    },
+    "InstanceType": {
+      "Type": "String",
+      "Description": "Central analysis host; size after measuring fleet/query load.",
+      "Default": "t3.medium",
+      "AllowedValues": [
+        "t3.medium",
+        "t3.large",
+        "t3.xlarge",
+        "m7i.large",
+        "m7i.xlarge"
+      ]
+    },
+    "AmiId": {
+      "Type": "AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>",
+      "Default": "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64"
+    },
+    "DataVolumeGiB": {
+      "Type": "Number",
+      "Default": 64,
+      "MinValue": 40,
+      "MaxValue": 16384,
+      "Description": "Encrypted gp3 volume retained when the stack is deleted or replaced."
+    },
+    "DiscoveryRegions": {
+      "Type": "String",
+      "Description": "Comma-separated AWS regions for inventory and private-IP EC2 scraping.",
+      "Default": "us-east-1",
+      "AllowedPattern": "[a-z]{2}(?:-[a-z]+)+-[0-9]+(?:,[a-z]{2}(?:-[a-z]+)+-[0-9]+)*",
+      "MaxLength": 1229
+    },
+    "DiscoveryServices": {
+      "Type": "String",
+      "Description": "Comma-separated AWS inventory services. The IAM policy is read-only across all supported services.",
+      "Default": "EC2,EKS,ECS,EBS,S3,RDS,EFS",
+      "AllowedPattern": "(?:EC2|EKS|ECS|EBS|S3|RDS|EFS)(?:,(?:EC2|EKS|ECS|EBS|S3|RDS|EFS))*",
+      "MaxLength": 32
+    },
+    "CollectorTagKey": {
+      "Type": "String",
+      "Description": "Only EC2 instances with this tag key/value enter automatic EC2 monitoring.",
+      "Default": "InfraAgent",
+      "AllowedPattern": "(?!aws:)[A-Za-z0-9_./:=+-]+",
+      "MaxLength": 128
+    },
+    "CollectorTagValue": {
+      "Type": "String",
+      "Description": "Opt-in EC2 tag value. Use the same values in the separate collector rollout stack.",
+      "Default": "enabled",
+      "AllowedPattern": "[A-Za-z0-9_./:=+-]+",
+      "MaxLength": 256
+    },
+    "ReportIntervalSeconds": {
+      "Type": "Number",
+      "Default": 900,
+      "MinValue": 300,
+      "MaxValue": 604800
+    },
+    "CollectorTargetLimit": {
+      "Type": "Number",
+      "Default": 500,
+      "MinValue": 1,
+      "MaxValue": 5000,
+      "Description": "Prometheus EC2 target guardrail per region; tune separately from the report resource cap."
+    },
+    "ServerMemoryMiB": {
+      "Type": "Number",
+      "Default": 1024,
+      "MinValue": 256,
+      "MaxValue": 262144
+    },
+    "ServerCpus": {
+      "Type": "Number",
+      "Default": 1,
+      "MinValue": 0.25,
+      "MaxValue": 64
+    },
+    "PrometheusMemoryMiB": {
+      "Type": "Number",
+      "Default": 1024,
+      "MinValue": 256,
+      "MaxValue": 262144
+    },
+    "PrometheusCpus": {
+      "Type": "Number",
+      "Default": 1,
+      "MinValue": 0.25,
+      "MaxValue": 64
+    },
+    "MetricsRetention": {
+      "Type": "String",
+      "Description": "Metrics age limit. Retain at least the analysis window; size limits can truncate it sooner.",
+      "Default": "40d",
+      "AllowedPattern": "[1-9][0-9]{0,3}[dh]"
+    },
+    "BackupBucket": {
+      "Type": "String",
+      "Description": "Existing private S3 backup bucket. Empty keeps local backups only. Configure lifecycle/versioning and recovery read access separately.",
+      "Default": "",
+      "AllowedPattern": "(?:[a-z0-9][a-z0-9.-]{1,61}[a-z0-9])?"
+    },
+    "MetricsStorageLimit": {
+      "Type": "String",
+      "Description": "Metrics disk limit; leave room for reports and filesystem overhead on the data volume.",
+      "Default": "20GB",
+      "AllowedPattern": "[1-9][0-9]{0,5}(?:MB|GB)"
+    }
+  },
+  "Conditions": {
+    "ManageDns": {
+      "Fn::Not": [
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "HostedZoneId"
+            },
+            ""
+          ]
+        }
+      ]
+    },
+    "PrivateEcr": {
+      "Fn::Not": [
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "AppRepositoryArn"
+            },
+            ""
+          ]
+        }
+      ]
+    },
+    "OffHostBackup": {
+      "Fn::Not": [
+        {
+          "Fn::Equals": [
+            {
+              "Ref": "BackupBucket"
+            },
+            ""
+          ]
+        }
+      ]
+    }
+  },
+  "Rules": {
+    "SubnetsBelongToVpc": {
+      "Assertions": [
+        {
+          "Assert": {
+            "Fn::EachMemberEquals": [
+              {
+                "Fn::ValueOfAll": [
+                  "AWS::EC2::Subnet::Id",
+                  "VpcId"
+                ]
+              },
+              {
+                "Ref": "VpcId"
+              }
+            ]
+          },
+          "AssertDescription": "All subnets must be in the selected VPC."
+        }
+      ]
+    }
+  },
+  "Resources": {
+    "ApplicationSecurityGroup": {
+      "Type": "AWS::EC2::SecurityGroup",
+      "Properties": {
+        "GroupDescription": "Private application: ALB ingress only; HTTPS APIs and private collector scraping.",
+        "VpcId": {
+          "Ref": "VpcId"
+        },
+        "SecurityGroupEgress": [
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 443,
+            "ToPort": 443,
+            "CidrIp": "0.0.0.0/0"
+          },
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 9108,
+            "ToPort": 9108,
+            "CidrIp": "0.0.0.0/0"
+          }
+        ]
+      }
+    },
+    "LoadBalancerSecurityGroup": {
+      "Type": "AWS::EC2::SecurityGroup",
+      "Properties": {
+        "GroupDescription": "HTTPS console access from the approved client CIDR.",
+        "VpcId": {
+          "Ref": "VpcId"
+        },
+        "SecurityGroupIngress": [
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 443,
+            "ToPort": 443,
+            "CidrIp": {
+              "Ref": "ClientCidr"
+            }
+          }
+        ],
+        "SecurityGroupEgress": [
+          {
+            "IpProtocol": "tcp",
+            "FromPort": 8080,
+            "ToPort": 8080,
+            "DestinationSecurityGroupId": {
+              "Ref": "ApplicationSecurityGroup"
+            }
+          }
+        ]
+      }
+    },
+    "ApplicationIngress": {
+      "Type": "AWS::EC2::SecurityGroupIngress",
+      "Properties": {
+        "GroupId": {
+          "Ref": "ApplicationSecurityGroup"
+        },
+        "SourceSecurityGroupId": {
+          "Ref": "LoadBalancerSecurityGroup"
+        },
+        "IpProtocol": "tcp",
+        "FromPort": 8080,
+        "ToPort": 8080
+      }
+    },
+    "ApplicationRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "ec2.amazonaws.com"
+              },
+              "Action": "sts:AssumeRole"
+            }
+          ]
+        },
+        "ManagedPolicyArns": [
+          {
+            "Fn::Sub": "arn:${AWS::Partition}:iam::aws:policy/AmazonSSMManagedInstanceCore"
+          }
+        ],
+        "Policies": [
+          {
+            "PolicyName": "InventoryAndMetrics",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "sts:GetCallerIdentity",
+                    "ec2:DescribeInstances",
+                    "ec2:DescribeVolumes",
+                    "ec2:DescribeInstanceTypes",
+                    "ec2:DescribeInstanceCreditSpecifications",
+                    "ec2:DescribeInstanceTypeOfferings",
+                    "eks:ListClusters",
+                    "eks:DescribeCluster",
+                    "ecs:ListClusters",
+                    "ecs:ListServices",
+                    "ecs:DescribeServices",
+                    "ecs:DescribeTaskDefinition",
+                    "ecs:ListTasks",
+                    "ecs:DescribeTasks",
+                    "rds:DescribeDBInstances",
+                    "elasticfilesystem:DescribeFileSystems",
+                    "cloudwatch:GetMetricData",
+                    "s3:ListAllMyBuckets"
+                  ],
+                  "Resource": "*"
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "s3:GetBucketLocation"
+                  ],
+                  "Resource": {
+                    "Fn::Sub": "arn:${AWS::Partition}:s3:::*"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "PolicyName": "BootstrapStatus",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": "cloudformation:SignalResource",
+                  "Resource": {
+                    "Ref": "AWS::StackId"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "Fn::If": [
+              "OffHostBackup",
+              {
+                "PolicyName": "ReportBackups",
+                "PolicyDocument": {
+                  "Version": "2012-10-17",
+                  "Statement": [
+                    {
+                      "Effect": "Allow",
+                      "Action": "s3:PutObject",
+                      "Resource": {
+                        "Fn::Sub": "arn:${AWS::Partition}:s3:::${BackupBucket}/infra-agent/*"
+                      },
+                      "Condition": {
+                        "StringEquals": {
+                          "s3:x-amz-server-side-encryption": "AES256"
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "Ref": "AWS::NoValue"
+              }
+            ]
+          },
+          {
+            "Fn::If": [
+              "PrivateEcr",
+              {
+                "PolicyName": "PullApplicationImage",
+                "PolicyDocument": {
+                  "Version": "2012-10-17",
+                  "Statement": [
+                    {
+                      "Effect": "Allow",
+                      "Action": "ecr:GetAuthorizationToken",
+                      "Resource": "*"
+                    },
+                    {
+                      "Effect": "Allow",
+                      "Action": [
+                        "ecr:BatchGetImage",
+                        "ecr:GetDownloadUrlForLayer",
+                        "ecr:BatchCheckLayerAvailability"
+                      ],
+                      "Resource": {
+                        "Ref": "AppRepositoryArn"
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "Ref": "AWS::NoValue"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "InstanceProfile": {
+      "Type": "AWS::IAM::InstanceProfile",
+      "Properties": {
+        "Roles": [
+          {
+            "Ref": "ApplicationRole"
+          }
+        ]
+      }
+    },
+    "DataVolume": {
+      "Type": "AWS::EC2::Volume",
+      "Properties": {
+        "AvailabilityZone": {
+          "Ref": "DataAvailabilityZone"
+        },
+        "Encrypted": true,
+        "VolumeType": "gp3",
+        "Size": {
+          "Ref": "DataVolumeGiB"
+        },
+        "Tags": [
+          {
+            "Key": "Name",
+            "Value": {
+              "Fn::Sub": "${AWS::StackName}-data"
+            }
+          }
+        ]
+      },
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain"
+    },
+    "UserPool": {
+      "Type": "AWS::Cognito::UserPool",
+      "Properties": {
+        "AdminCreateUserConfig": {
+          "AllowAdminCreateUserOnly": true
+        },
+        "UsernameAttributes": [
+          "email"
+        ],
+        "AutoVerifiedAttributes": [
+          "email"
+        ],
+        "MfaConfiguration": "ON",
+        "EnabledMfas": [
+          "SOFTWARE_TOKEN_MFA"
+        ],
+        "DeletionProtection": "ACTIVE",
+        "Policies": {
+          "PasswordPolicy": {
+            "MinimumLength": 14,
+            "RequireLowercase": true,
+            "RequireUppercase": true,
+            "RequireNumbers": true,
+            "RequireSymbols": true
+          }
+        },
+        "AccountRecoverySetting": {
+          "RecoveryMechanisms": [
+            {
+              "Name": "verified_email",
+              "Priority": 1
+            }
+          ]
+        }
+      },
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain"
+    },
+    "ApiScopes": {
+      "Type": "AWS::Cognito::UserPoolResourceServer",
+      "Properties": {
+        "UserPoolId": {
+          "Ref": "UserPool"
+        },
+        "Identifier": "infra-api",
+        "Name": "Infrastructure API",
+        "Scopes": [
+          {
+            "ScopeName": "read",
+            "ScopeDescription": "Access infrastructure analysis API"
+          }
+        ]
+      }
+    },
+    "UserPoolClient": {
+      "Type": "AWS::Cognito::UserPoolClient",
+      "Properties": {
+        "UserPoolId": {
+          "Ref": "UserPool"
+        },
+        "GenerateSecret": false,
+        "AllowedOAuthFlowsUserPoolClient": true,
+        "AllowedOAuthFlows": [
+          "code"
+        ],
+        "AllowedOAuthScopes": [
+          "openid",
+          "infra-api/read"
+        ],
+        "SupportedIdentityProviders": [
+          "COGNITO"
+        ],
+        "CallbackURLs": [
+          {
+            "Fn::Sub": "https://${ConsoleDomain}/"
+          }
+        ],
+        "LogoutURLs": [
+          {
+            "Fn::Sub": "https://${ConsoleDomain}/"
+          }
+        ],
+        "PreventUserExistenceErrors": "ENABLED",
+        "EnableTokenRevocation": true,
+        "AccessTokenValidity": 15,
+        "IdTokenValidity": 15,
+        "RefreshTokenValidity": 1,
+        "TokenValidityUnits": {
+          "AccessToken": "minutes",
+          "IdToken": "minutes",
+          "RefreshToken": "days"
+        }
+      },
+      "DependsOn": "ApiScopes"
+    },
+    "LoginDomain": {
+      "Type": "AWS::Cognito::UserPoolDomain",
+      "Properties": {
+        "UserPoolId": {
+          "Ref": "UserPool"
+        },
+        "Domain": {
+          "Ref": "LoginDomainPrefix"
+        }
+      }
+    },
+    "AdministratorGroup": {
+      "Type": "AWS::Cognito::UserPoolGroup",
+      "Properties": {
+        "UserPoolId": {
+          "Ref": "UserPool"
+        },
+        "GroupName": "administrators"
+      }
+    },
+    "Administrator": {
+      "Type": "AWS::Cognito::UserPoolUser",
+      "Properties": {
+        "UserPoolId": {
+          "Ref": "UserPool"
+        },
+        "Username": {
+          "Ref": "AdminEmail"
+        },
+        "DesiredDeliveryMediums": [
+          "EMAIL"
+        ],
+        "UserAttributes": [
+          {
+            "Name": "email",
+            "Value": {
+              "Ref": "AdminEmail"
+            }
+          },
+          {
+            "Name": "email_verified",
+            "Value": "true"
+          }
+        ]
+      }
+    },
+    "AdministratorMembership": {
+      "Type": "AWS::Cognito::UserPoolUserToGroupAttachment",
+      "Properties": {
+        "UserPoolId": {
+          "Ref": "UserPool"
+        },
+        "Username": {
+          "Ref": "Administrator"
+        },
+        "GroupName": {
+          "Ref": "AdministratorGroup"
+        }
+      }
+    },
+    "Application": {
+      "Type": "AWS::EC2::Instance",
+      "Properties": {
+        "ImageId": {
+          "Ref": "AmiId"
+        },
+        "InstanceType": {
+          "Ref": "InstanceType"
+        },
+        "AvailabilityZone": {
+          "Ref": "DataAvailabilityZone"
+        },
+        "IamInstanceProfile": {
+          "Ref": "InstanceProfile"
+        },
+        "NetworkInterfaces": [
+          {
+            "DeviceIndex": "0",
+            "SubnetId": {
+              "Ref": "ApplicationSubnetId"
+            },
+            "AssociatePublicIpAddress": false,
+            "GroupSet": [
+              {
+                "Ref": "ApplicationSecurityGroup"
+              }
+            ]
+          }
+        ],
+        "MetadataOptions": {
+          "HttpTokens": "required",
+          "HttpPutResponseHopLimit": 2
+        },
+        "BlockDeviceMappings": [
+          {
+            "DeviceName": "/dev/xvda",
+            "Ebs": {
+              "VolumeSize": 16,
+              "VolumeType": "gp3",
+              "Encrypted": true
+            }
+          }
+        ],
+        "Volumes": [
+          {
+            "Device": "/dev/sdf",
+            "VolumeId": {
+              "Ref": "DataVolume"
+            }
+          }
+        ],
+        "UserData": {
+          "Fn::Base64": {
+            "Fn::Join": [
+              "",
+              [
+                "#!/usr/bin/env bash\n# Embedded by build-onboarding.py. CloudFormation supplies reviewed deployment inputs.\nset -euo pipefail\numask 077\nfinish() {\n  code=$?; status=FAILURE\n  if ((code == 0)); then status=SUCCESS; fi\n  aws cloudformation signal-resource --region '",
+                {
+                  "Ref": "AWS::Region"
+                },
+                "' --stack-name '",
+                {
+                  "Ref": "AWS::StackName"
+                },
+                "' \\\n    --logical-resource-id Application --unique-id \"$(hostname)\" --status \"$status\" || true\n  exit \"$code\"\n}\ntrap finish EXIT\ndnf install -y docker python3 awscli-2\nsystemctl enable --now docker\n\n# Wait for the separately retained, encrypted EBS volume; never format the root disk.\nvolume='",
+                {
+                  "Ref": "DataVolume"
+                },
+                "'; serial=\"${volume//-/}\"\ndevice=\"/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_$serial\"\nfor attempt in {1..120}; do\n  [[ -b \"$device\" ]] && break\n  sleep 5\ndone\n[[ -b \"$device\" ]] || { echo 'Application data volume did not attach.' >&2; exit 1; }\nif ! blkid \"$device\"; then mkfs.ext4 \"$device\"; fi\ninstall -d -m 0755 /srv/infra-agent\nuuid=$(blkid -s UUID -o value \"$device\")\nprintf 'UUID=%s /srv/infra-agent ext4 defaults,nofail 0 2\\n' \"$uuid\" >> /etc/fstab\nmount /srv/infra-agent\nmountpoint -q /srv/infra-agent\n\npython3 - <<'PY'\nimport base64, zlib\nfrom pathlib import Path\nroot=Path('/opt/infra-agent')\nfor path, body in [('deploy/prepare-environment.py','eJydGdty2kj23V/Rk5kqiTIS4Ns4ZJldxyYZT2I7a5xkMg6rklEDHQu1pluyTViq9h/2D/dL9py+SAIDcYZyGam7z/3e/PhDI5eiccOSBk3uSDrNxjzZ3Xr27Nk7QdNQUBLRNObTCU0ywpI0z+QLktA7KshA0DCjkhx97BFBJc/FAN64IDLj8E4GMc8jPBUBLAtj6QPWLTZJuchIKEaAXVL7/kXyxD5zuTUUfELSMBvH7IaY5Xfwao9ICngzaV8F3drqdS8/nB53e6RDrp3u8Y5TJ073TU99Heuvl+qrt4v/L0/02que09/a2orokKRAlGZjmstgwJMhG+UizBhPXEFH8CXrQFbcMZCyTrJwFNzSqX64C+Oc1skkfGCTfFJrbxH4fOE3EnmZOfAUJOGEOm3isGQoQi8cgUqQ/DjL0kBGhp6EE9czBY0fJxcxwuChdqMRpmn7sHnYbJR8NjLQI+gBUQk6BK2PA5ZkwGWoIFv7sFXiC3OwrmBflVSwP3OyaarYeknB1ALRVOwVDFmsdhsiTxpG5Q0lQRAxOeDgBdMg47c0ceaazLw/76sHNiTKCOAzhdZImERWce2CqyF4jFYwnjWqLretKn0QnyaRO1vYUWJV9Ds0CqaDHW+mcc1RKhlO0pgGMZuwDI7tNOFTf4zphkfTQLKv5Uln7+wlItCKLpaNqVegAMrLBnU0I/CsHwAdei28P281D9eY7qBZNd2GjwNWAjBDqvQzmYXJgHrwlVFPLQMl5anqqAM2TVgycvrzJ5GpfgoyQ9DLqD0zNp0vUigio49esUJVgsbhDY2rulrJyczRySVQxzX3QQAhEAaobX6fUBGwCKlXlq0GcGcFdc2CxBwXQr5CnbWrhkZSRcAGNr+hmOvMAvKkcTigmCqVbn5qta0PtiEW2j/t6Dgd0QfE7F7/q93frrVdf7vmrDHCbC0/yqPqy0QNue9DZuLzMTYVwWuRbTRKoX2VYfprFbt47q/RQkc7R4dcT6awn3LcFWSWPGReU6+Q8HKRAP1RzG9UXAIrAxGmdCFWd5sqA5udjE0oz5X+WrAxL3dKR8eMNjdlZxKyxDVFQ9VEAWXD1kf/SIxyNMc7teNGFHCxFBN4JwgiPgiCWgXSD6MoCA2I63hexAQdgH+D1xJUcQeraB2K+jDM40y9uU5DirtGtTLVNuPkyDIgFPTPHPBHnSuR040gAz5KWMY9JmWu6sz3g/4VqjGDJ0+lhqdDhSnzoLilGBBWT7Zup6wBXU/kbEYQTVjijQTP0yoKtcxkpvKN3IyiiO8COpceDWXmtZ4CiO44pnHacY75ZBJ6Js3RiBR121baF5aEJBknBeWNRGxBr/JXd/wvHBzZtmGbXQjrM4Stp9JpiWQzWQukisrTwSCnQbX1ioA1gQDvJYrnzeY3nDCOVRx5Or94uhFYhWr/G6juGTRheeaF96i/cKBC2VE9c5AJJZg23XtJCX0Ah4EqTSYcg0Dgo0Gg+u7CnJtVUHaMHvaUFdWZ3rI80H7efN58MjY2gYSxHF1WgKMUTt6B00GhB9+l2PvhfBCxEZXZZho34eA2T72bfHBLswVbW+xdq5pUsDvwbdLbJfq4ailpMhDTFF2eD4femMuMaJw28oAa9ueGvvpCDqRbsw0svvkaKDCYsYNNOA4c/jCP40mYDcaucK5D72vTe943377Xn7XqB625XUdDP0JWK5tcwwQVggvX6eVpGk9JSMBbWVT6AAqoEFg5sZj5TsEvlz64Js1Z5NbIDx3SXEfgMk+UFxGZR5xA4w3GJG9Zkj9Upz2lMxdnAElytB4cggqWQRaGEmVyAGFqWsgYlbUKK6gjJbHO2mj1MJm6A7UB7054MwCTjsbsy208SXj6p5BZfnf/MP169PL4pPvq9a+nv715e3Z+8e6fl72r9x8+/v7pj2ZrZ3dv/+DnQ1Cwo4w8QFwVOmtVeqLZmOToBhRUe3LeUwIuqVAzaZFWBkLl6CVN57P4DElSybXqpA+jikQVu047xik504dRfFhy1pOAQ84/5Djc2T/YcOzbvpOyJAHnf1cAEo1/IQat5KYW4LgqfahQLAUPQmElcuAqFuwZK7J+r/kyjRmEbN2p6cmvmPZWI1Ow9swjYOM6LfK3DolpMXnX8H23ibRxVdKs2FGevnDU+NqaMO3Pdubu39ueet6ubXvXGKDbmMM0l6Iyhn5Lza3//ee/wFakAnSQmasQNcuiY8mliChUU5HDrpWCFCtWEmmjprjiKLRZnF3H6PGYc4jdgkMJjEM1BM+woNCmkm2C/evKAg6s33Aeax+w3TaUbcXu4x1Vmzfa4Mj7Q2fFwG+0O9ue0n2mda+kvF4mZZLnAok+MpbVrCYfc/cLae0crtw2LP5CIMQKb67Ags+GIjPRC1W67XzLDW445FKbrmFmIjzFfkPFGiBUVUNRXfKH3WYTHduEE9qlGCtw/aC5d9hcn8QVACkAbG4DpOCVGhbvyThkoiW6rYJq0dcE1QsO3IY2Zi3pYwtFNBTRUJYDjAoEJym1VzuWgWIcIYaBYsHHES2+o+5CLnZLgIYKqZqvyqE0KQWXVIpy9Gzl4z0i+nLRGHn6fgqWaHLHBE+wtkF6vsOlMq1qwNpaS3dLYHMNSsIYR4Gprs8vVIkMQbtjKipiAo95GmF7UpRxA04fIPcNWBZPrXK0CKAZ5MWPeRhJ11UTWqCu4mDUK7WEHQswI69bfVCNEb9h2iQjjY8MBhl9yNxalYSvWbIps1Pcb1bKDPSJneXSA2v18qq3cw3zNsRHQJPwJoberyj6pkMNYLNOFnqezoqeClR0zhO6avQvrNiBudsOHe3KNaxTiVvYWA7lAnd5UA8P7RUpxR6eL6gKcrRRKiSDJIynkmHfPpvXrmGsH9MoB8OYMHP6ZHU0VxBeO2agdfrWDHoo7piAVJuBXqsTPcIGLDLb9hU6YtXSLELptc33edClK+8Ea7LOUA0AEiaAWaWNmjewYU1ZoMZgTaJ4hR0cZAM135q9cmEpzP3JLTy7xlfNdKAiIeC3lVEc9BCC7qrR7uCaU+waTCtgoe0djPl94uKxOmlB5mmZrxI5HJnwyG3yn/fNeGbCsEMqF+7VJNImrorDKJ+k0tU7dYDCfrezU8Oa+RnzSpVenTT5wV6zVrlzX04xi2i/5yeHp5TF+qa0XlvF/sH+/u5e8dXkewvs/1htIEUO7V+I3Qjek7/QZa/oaQYhtk1hpOYEaGCF6jHwNwO/1MZyWgZtmN8VfLWAKUaGQ+ruHT7S8BoWH+V1wDl0Ti7Ojk7POwte/TmB/iy47L4+vbA75r70c3J6/uryKDi+OH91+jp4dfq225kVzjhvVPzCHn13eXHWvfq1+763FmrJ9Bayd3V01Q1OTi/hMHhmQfzktHd88aF7+Sm4unjTPX+Mb0l5Kzg5PTt63TWiLY8Mc6XLpv7jB02rw7n6b4tpnbho3DrJMceM8B/EDbRLLDER47OMTqS7UCnBDxaDF1EV+/bOkuPFJkQrJJHETdU9JLxdBB8vL87ffiL/1m/Hl92jK/vS/f34rWW3wKdGV9geRgpTiR7S/D3MWeCiUH2A18VfkfSafy9AACVkibFIIZorK3ttQUSTQpQ69NWFgPwOvmZ+KY1IxVg+OYey2wa9xjG/N2N1o3v+4RSEPeueX/mTCC/cVM+I7QH2iKrx1PGTQYnEvmBrCzqhQF1bBwHpdNRPHODMQeBo6fTt8db/AWb8kfg='),('config/default.json','eJztWEtP4zAQvvMrSk4tamkpQiuQekJ72uMeAVnGnrajOnbWdlq6pfz2HSdpUh7dFSUpe0BIaTwe/Hk+z8tZHbVakYUJGu2iq9YNDUmQuh5w53tnEY3vukGHC2FS7SulVfakGc1jIGmE2nmuBfSsURB1N9NhxLjVpKJTpUo5PHiwmiuGspjKZtYlYmJNDH4KqWOpVQFh6n1y1e+fDb+dDujv7OpycDnIkCJhJhq9Ia18XxE6l4IN/1VsJRIKQfscrhRKE3PU2xILEi0IT6C4LecJMidMUtg6trxHor4FLksVGaNmE2vSJChlQ3Tecm+sC1Sus73eo5aoJ29Q6cDOUWQI36+HFYcOJ8RUEIskZalHhb+5pzOrVFIyPyjYIK/EfmrBTY2SL+n/Rewss13OJ8zMwTKPMbTbZ61ey6Vxm9aBdmYmC5gOhNHSMW88Vyta06RWAJE5elqthFGKGDOWxm697ha+MlqtijeS5T5GovyFJLTs6DYYdBt1YyNh9HQboVTwiGbB0d9G65thfNfptPqH31AB3bm5iK/OB+6uUzGqcA6sZO+Lri26ojyCu+916hhiY5c1+3XMH9rPfTtn4zVYLXSsyVUCBTv8JOymWfy92XeExCfQAP25wWNU4JbOQ9yE0f/ku1n4PTlH0wDdWyEv0c0YgdQf9hs/39NwY2IGcwiNxCujM8y3jR7scjBB9ddtrA6Lz1CpT7H3x8/D1OsyudPJeupdKLtlIC7E8PPzFiolv7dkTfHGQq9GVoYfl3ABNFW+kzwxkiT03CiWGMeU6kOev9gqMbP0HlhQrnZSMq4wRu9q2MFmxbLU7H0UjVSZwENlfgGxMHZGDR6dhmf3Sw918PDyJD7rEHITP3IOwVuJWOO9AsleMF53WIix2wJLwKI5VHjs2M1h9rDv4dSXnwMFZX6uaKgAPp2B68OlCSpW721EV9uj91WrfU1vsFgVN5Fn0bC7OfmA7SH6qubPc+qDAlaWCmvA2LvxecEtpQE+q92xvm7vO27vtV1Mazy39h5J4ZO69jeuiE0T0eS17WNkaPChwaM2SwDdOWXe4oW6Xrj1a1Yyjb77QObcAVpj/KCm2jumEntMkazMozRiBvb05HEOfko/97ZHT6GRnmPFtQZ1evKeavtXMr3l2lGK9gfm8zXu/0Zp+T2cE2VLh676xr1ALc2CSb4MwvNh+MJ8tD76A7E5/Gc=')]:\n    destination=root / path\n    destination.parent.mkdir(parents=True,exist_ok=True)\n    destination.write_bytes(zlib.decompress(base64.b64decode(body)))\nPY\npython3 /opt/infra-agent/deploy/prepare-environment.py \\\n  --domain '",
+                {
+                  "Ref": "ConsoleDomain"
+                },
+                "' --region '",
+                {
+                  "Ref": "AWS::Region"
+                },
+                "' --regions '",
+                {
+                  "Ref": "DiscoveryRegions"
+                },
+                "' \\\n  --services '",
+                {
+                  "Ref": "DiscoveryServices"
+                },
+                "' --ec2-tag-key '",
+                {
+                  "Ref": "CollectorTagKey"
+                },
+                "' --ec2-tag-value '",
+                {
+                  "Ref": "CollectorTagValue"
+                },
+                "' \\\n  --report-interval '",
+                {
+                  "Ref": "ReportIntervalSeconds"
+                },
+                "' --prometheus-image '",
+                {
+                  "Ref": "PrometheusImage"
+                },
+                "' \\\n  --collector-target-limit '",
+                {
+                  "Ref": "CollectorTargetLimit"
+                },
+                "' \\\n  --backup-bucket '",
+                {
+                  "Ref": "BackupBucket"
+                },
+                "' \\\n  --cognito-issuer 'https://cognito-idp.",
+                {
+                  "Ref": "AWS::Region"
+                },
+                ".",
+                {
+                  "Ref": "AWS::URLSuffix"
+                },
+                "/",
+                {
+                  "Ref": "UserPool"
+                },
+                "' \\\n  --cognito-domain 'https://",
+                {
+                  "Ref": "LoginDomainPrefix"
+                },
+                ".auth.",
+                {
+                  "Ref": "AWS::Region"
+                },
+                ".amazoncognito.com' \\\n  --client-id '",
+                {
+                  "Ref": "UserPoolClient"
+                },
+                "'\ninstall -d -m 0750 -o 65534 -g 65534 /srv/infra-agent/metrics\n\n# ECR credentials come from the instance role and expire; no access keys in this package.\napp_image='",
+                {
+                  "Ref": "AppImage"
+                },
+                "'; registry=\"${app_image%%/*}\"\nif [[ \"$registry\" =~ ^[0-9]{12}\\.dkr\\.ecr\\.([a-z0-9-]+)\\.amazonaws\\.com$ ]]; then\n  aws ecr get-login-password --region \"${BASH_REMATCH[1]}\" | docker login --username AWS --password-stdin \"$registry\"\nfi\ndocker pull \"$app_image\"\ndocker pull '",
+                {
+                  "Ref": "PrometheusImage"
+                },
+                "'\ndocker logout \"$registry\" || true\ndocker run --rm --network none --entrypoint /bin/promtool \\\n  --volume /srv/infra-agent/prometheus.json:/etc/prometheus/prometheus.yml:ro \\\n  --volume /srv/infra-agent/discovery-token:/run/secrets/infra_discovery_token:ro \\\n  '",
+                {
+                  "Ref": "PrometheusImage"
+                },
+                "' check config /etc/prometheus/prometheus.yml\n\ncat > /opt/infra-agent/start.sh <<'START'\n#!/usr/bin/env bash\nset -euo pipefail\nmountpoint -q /srv/infra-agent\ndocker network inspect infra-agent >/dev/null 2>&1 || docker network create infra-agent\ndocker rm -f infra-app infra-prometheus >/dev/null 2>&1 || true\ndocker run --detach --name infra-app --network infra-agent --network-alias app --restart unless-stopped \\\n  --read-only --tmpfs /tmp:size=64m,mode=1777 --cap-drop ALL --security-opt no-new-privileges \\\n  --memory '",
+                {
+                  "Ref": "ServerMemoryMiB"
+                },
+                "m' --cpus '",
+                {
+                  "Ref": "ServerCpus"
+                },
+                "' --log-opt max-size=10m --log-opt max-file=3 \\\n  --env AWS_REGION='",
+                {
+                  "Ref": "AWS::Region"
+                },
+                "' --env AWS_EC2_METADATA_V1_DISABLED=true \\\n  --env INFRA_DISCOVERY_TOKEN_FILE=/run/secrets/infra_discovery_token \\\n  --volume /srv/infra-agent/data:/app/data --volume /srv/infra-agent/config.json:/app/config.json:ro \\\n  --volume /srv/infra-agent/discovery-token:/run/secrets/infra_discovery_token:ro \\\n  --publish 8080:8080 '",
+                {
+                  "Ref": "AppImage"
+                },
+                "'\ndocker run --detach --name infra-prometheus --network infra-agent --network-alias prometheus --restart unless-stopped \\\n  --read-only --tmpfs /tmp:size=32m --cap-drop ALL --security-opt no-new-privileges \\\n  --memory '",
+                {
+                  "Ref": "PrometheusMemoryMiB"
+                },
+                "m' --cpus '",
+                {
+                  "Ref": "PrometheusCpus"
+                },
+                "' --log-opt max-size=10m --log-opt max-file=3 \\\n  --env AWS_REGION='",
+                {
+                  "Ref": "AWS::Region"
+                },
+                "' --env AWS_EC2_METADATA_V1_DISABLED=true \\\n  --volume /srv/infra-agent/metrics:/prometheus \\\n  --volume /srv/infra-agent/prometheus.json:/etc/prometheus/prometheus.yml:ro \\\n  --volume /srv/infra-agent/discovery-token:/run/secrets/infra_discovery_token:ro \\\n  '",
+                {
+                  "Ref": "PrometheusImage"
+                },
+                "' --config.file=/etc/prometheus/prometheus.yml --storage.tsdb.path=/prometheus \\\n  --storage.tsdb.retention.time='",
+                {
+                  "Ref": "MetricsRetention"
+                },
+                "' --storage.tsdb.retention.size='",
+                {
+                  "Ref": "MetricsStorageLimit"
+                },
+                "'\nSTART\nchmod 0750 /opt/infra-agent/start.sh\ncat > /etc/systemd/system/infra-agent.service <<'UNIT'\n[Unit]\nDescription=Infrastructure analysis and monitoring\nAfter=docker.service network-online.target\nRequires=docker.service\nRequiresMountsFor=/srv/infra-agent\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/opt/infra-agent/start.sh\nExecStop=/usr/bin/docker stop infra-app infra-prometheus\n[Install]\nWantedBy=multi-user.target\nUNIT\nsystemctl daemon-reload\nsystemctl enable --now infra-agent\nfor attempt in {1..90}; do\n  if curl --fail --silent http://127.0.0.1:8080/healthz >/dev/null && \\\n     docker exec infra-prometheus /bin/promtool check ready --url=http://127.0.0.1:9090 >/dev/null; then\n    exit 0\n  fi\n  sleep 5\ndone\necho 'Application or Prometheus did not become ready. Inspect cloud-init and container logs through SSM.' >&2\nexit 1\n"
+              ]
+            ]
+          }
+        },
+        "Tags": [
+          {
+            "Key": "Name",
+            "Value": {
+              "Fn::Sub": "${AWS::StackName}-app"
+            }
+          }
+        ]
+      },
+      "DependsOn": "ApplicationIngress",
+      "CreationPolicy": {
+        "ResourceSignal": {
+          "Count": 1,
+          "Timeout": "PT30M"
+        }
+      }
+    },
+    "LoadBalancer": {
+      "Type": "AWS::ElasticLoadBalancingV2::LoadBalancer",
+      "Properties": {
+        "Scheme": {
+          "Ref": "ConsoleExposure"
+        },
+        "Type": "application",
+        "Subnets": {
+          "Ref": "LoadBalancerSubnetIds"
+        },
+        "SecurityGroups": [
+          {
+            "Ref": "LoadBalancerSecurityGroup"
+          }
+        ]
+      }
+    },
+    "Targets": {
+      "Type": "AWS::ElasticLoadBalancingV2::TargetGroup",
+      "Properties": {
+        "VpcId": {
+          "Ref": "VpcId"
+        },
+        "Port": 8080,
+        "Protocol": "HTTP",
+        "HealthCheckPath": "/healthz",
+        "HealthCheckProtocol": "HTTP",
+        "Matcher": {
+          "HttpCode": "200"
+        },
+        "Targets": [
+          {
+            "Id": {
+              "Ref": "Application"
+            },
+            "Port": 8080
+          }
+        ]
+      }
+    },
+    "HttpsListener": {
+      "Type": "AWS::ElasticLoadBalancingV2::Listener",
+      "Properties": {
+        "LoadBalancerArn": {
+          "Ref": "LoadBalancer"
+        },
+        "Port": 443,
+        "Protocol": "HTTPS",
+        "SslPolicy": "ELBSecurityPolicy-TLS13-1-2-2021-06",
+        "Certificates": [
+          {
+            "CertificateArn": {
+              "Ref": "CertificateArn"
+            }
+          }
+        ],
+        "DefaultActions": [
+          {
+            "Type": "forward",
+            "TargetGroupArn": {
+              "Ref": "Targets"
+            }
+          }
+        ]
+      }
+    },
+    "ConsoleDns": {
+      "Type": "AWS::Route53::RecordSet",
+      "Properties": {
+        "HostedZoneId": {
+          "Ref": "HostedZoneId"
+        },
+        "Name": {
+          "Ref": "ConsoleDomain"
+        },
+        "Type": "A",
+        "AliasTarget": {
+          "DNSName": {
+            "Fn::GetAtt": [
+              "LoadBalancer",
+              "DNSName"
+            ]
+          },
+          "HostedZoneId": {
+            "Fn::GetAtt": [
+              "LoadBalancer",
+              "CanonicalHostedZoneID"
+            ]
+          }
+        }
+      },
+      "Condition": "ManageDns"
+    }
+  },
+  "Outputs": {
+    "ConsoleUrl": {
+      "Value": {
+        "Fn::Sub": "https://${ConsoleDomain}/"
+      }
+    },
+    "ConsoleDnsTarget": {
+      "Value": {
+        "Fn::GetAtt": [
+          "LoadBalancer",
+          "DNSName"
+        ]
+      }
+    },
+    "CollectorSourceSecurityGroupId": {
+      "Value": {
+        "Ref": "ApplicationSecurityGroup"
+      }
+    },
+    "DataVolumeId": {
+      "Value": {
+        "Ref": "DataVolume"
+      }
+    },
+    "ApplicationInstanceId": {
+      "Value": {
+        "Ref": "Application"
+      }
+    },
+    "CollectorSourcePrivateIp": {
+      "Value": {
+        "Fn::GetAtt": [
+          "Application",
+          "PrivateIp"
+        ]
+      }
+    },
+    "ApplicationRoleArn": {
+      "Value": {
+        "Fn::GetAtt": [
+          "ApplicationRole",
+          "Arn"
+        ]
+      }
+    },
+    "UserPoolId": {
+      "Value": {
+        "Ref": "UserPool"
+      }
+    },
+    "CollectorOptInTag": {
+      "Value": {
+        "Fn::Sub": "${CollectorTagKey}=${CollectorTagValue}"
+      }
+    }
+  }
+}

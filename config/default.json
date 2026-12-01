@@ -1,0 +1,141 @@
+{
+  "regions": [
+    "us-east-1"
+  ],
+  "accounts": [
+    {
+      "name": "instance-role",
+      "role_arn": null,
+      "external_id": null
+    }
+  ],
+  "prometheus_url": "http://127.0.0.1:9090",
+  "cognito": {
+    "issuer": "",
+    "client_id": "",
+    "domain": "",
+    "redirect_uri": "",
+    "api_scope": "infra-api/read",
+    "admin_group": "administrators"
+  },
+  "bindings": [
+    {
+      "service": "EC2",
+      "signal": "cpu_utilization",
+      "unit": "ratio",
+      "threshold": null,
+      "query": "avg_over_time((1 - sum(rate(infra_cpu_seconds_total{resource_id=~{{collector_ids}},account={{account}},region={{region}},cpu=\"cpu\",mode=~\"idle|iowait\"}[2m])) / sum(rate(infra_cpu_seconds_total{resource_id=~{{collector_ids}},account={{account}},region={{region}},cpu=\"cpu\"}[2m])))[5m:30s])",
+      "live_query": "1 - sum(rate(infra_cpu_seconds_total{resource_id=~{{collector_ids}},account={{account}},region={{region}},cpu=\"cpu\",mode=~\"idle|iowait\"}[2m])) / sum(rate(infra_cpu_seconds_total{resource_id=~{{collector_ids}},account={{account}},region={{region}},cpu=\"cpu\"}[2m]))"
+    },
+    {
+      "service": "EC2",
+      "signal": "memory_utilization",
+      "unit": "ratio",
+      "threshold": null,
+      "query": "max(avg_over_time(infra_memory_utilization{resource_id=~{{collector_ids}},account={{account}},region={{region}}}[5m]))",
+      "live_query": "max(infra_memory_utilization{resource_id=~{{collector_ids}},account={{account}},region={{region}}})"
+    },
+    {
+      "service": "EC2",
+      "signal": "storage_utilization",
+      "unit": "ratio",
+      "threshold": null,
+      "query": "max(infra_filesystem_utilization{resource_id=~{{collector_ids}},account={{account}},region={{region}}})",
+      "live_query": "max(infra_filesystem_utilization{resource_id=~{{collector_ids}},account={{account}},region={{region}}})"
+    },
+    {
+      "service": "EC2",
+      "signal": "io_utilization",
+      "unit": "ratio",
+      "threshold": null,
+      "query": "max(rate(infra_disk_io_seconds_total{resource_id=~{{collector_ids}},account={{account}},region={{region}}}[5m]))"
+    },
+    {
+      "service": "EC2",
+      "signal": "oom_events",
+      "unit": "count",
+      "threshold": 0,
+      "query": "max(increase(infra_oom_kills_total{resource_id=~{{collector_ids}},account={{account}},region={{region}}}[5m]))"
+    },
+    {
+      "service": "EKS",
+      "signal": "cpu_utilization",
+      "unit": "ratio",
+      "threshold": null,
+      "query": "sum(rate(container_cpu_usage_seconds_total{cluster={{cluster_name}},namespace={{namespace}},pod={{pod_name}},container!=\"\"}[5m])) / sum(kube_pod_container_resource_limits{cluster={{cluster_name}},namespace={{namespace}},pod={{pod_name}},resource=\"cpu\"})"
+    },
+    {
+      "service": "EKS",
+      "signal": "memory_utilization",
+      "unit": "ratio",
+      "threshold": null,
+      "query": "sum(container_memory_working_set_bytes{cluster={{cluster_name}},namespace={{namespace}},pod={{pod_name}},container!=\"\"}) / sum(kube_pod_container_resource_limits{cluster={{cluster_name}},namespace={{namespace}},pod={{pod_name}},resource=\"memory\"})"
+    },
+    {
+      "service": "EKS",
+      "signal": "cpu_throttled_ratio",
+      "unit": "ratio",
+      "threshold": null,
+      "query": "sum(rate(container_cpu_cfs_throttled_periods_total{cluster={{cluster_name}},namespace={{namespace}},pod={{pod_name}},container!=\"\"}[5m])) / sum(rate(container_cpu_cfs_periods_total{cluster={{cluster_name}},namespace={{namespace}},pod={{pod_name}},container!=\"\"}[5m]))"
+    },
+    {
+      "service": "EKS",
+      "signal": "oom_events",
+      "unit": "count",
+      "threshold": 0,
+      "query": "sum(increase(container_oom_events_total{cluster={{cluster_name}},namespace={{namespace}},pod={{pod_name}},container!=\"\"}[5m]))"
+    },
+    {
+      "service": "ECS",
+      "signal": "memory_utilization",
+      "unit": "ratio",
+      "threshold": null,
+      "query": "max_over_time(infra_memory_utilization{resource_id={{resource_id}},account={{account}},region={{region}}}[5m])"
+    },
+    {
+      "service": "ECS",
+      "signal": "cpu_utilization",
+      "unit": "ratio",
+      "threshold": null,
+      "query": "sum(rate(infra_container_cpu_seconds_total{resource_id={{resource_id}},account={{account}},region={{region}}}[5m])) / max(infra_task_cpu_limit{resource_id={{resource_id}},account={{account}},region={{region}}})"
+    },
+    {
+      "service": "EC2",
+      "signal": "cpu_utilization_peak",
+      "unit": "ratio",
+      "threshold": null,
+      "query": "max_over_time((1 - sum(rate(infra_cpu_seconds_total{resource_id=~{{collector_ids}},account={{account}},region={{region}},cpu=\"cpu\",mode=~\"idle|iowait\"}[2m])) / sum(rate(infra_cpu_seconds_total{resource_id=~{{collector_ids}},account={{account}},region={{region}},cpu=\"cpu\"}[2m])))[5m:30s])"
+    },
+    {
+      "service": "EC2",
+      "signal": "memory_utilization_peak",
+      "unit": "ratio",
+      "threshold": null,
+      "query": "max(max_over_time(infra_memory_utilization{resource_id=~{{collector_ids}},account={{account}},region={{region}}}[5m]))"
+    },
+    {
+      "service": "EC2",
+      "signal": "storage_utilization_peak",
+      "unit": "ratio",
+      "threshold": null,
+      "query": "max(max_over_time(infra_filesystem_utilization{resource_id=~{{collector_ids}},account={{account}},region={{region}}}[5m]))"
+    },
+    {
+      "service": "EC2",
+      "signal": "network_received_bytes_per_second",
+      "unit": "bytes/s",
+      "threshold": null,
+      "query": "sum(rate(infra_network_received_bytes_total{resource_id=~{{collector_ids}},account={{account}},region={{region}},interface!~\"lo|docker.*|veth.*|br-.*|cni.*|flannel.*\"}[5m]))"
+    },
+    {
+      "service": "EC2",
+      "signal": "network_transmitted_bytes_per_second",
+      "unit": "bytes/s",
+      "threshold": null,
+      "query": "sum(rate(infra_network_transmitted_bytes_total{resource_id=~{{collector_ids}},account={{account}},region={{region}},interface!~\"lo|docker.*|veth.*|br-.*|cni.*|flannel.*\"}[5m]))"
+    }
+  ],
+  "analysis": {
+    "window_days": 32
+  }
+}
